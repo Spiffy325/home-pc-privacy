@@ -1,9 +1,10 @@
-// Removes Shorts from the official YouTube iPhone app. Nothing else.
+// Removes Shorts and sponsored posts from the official YouTube iPhone app. Nothing else.
 //
 // Runs inside Shadowrocket, on the phone. It makes no network requests, stores
 // nothing and logs nothing. It does two jobs:
 //   1. Request:  refuses every call to YouTube's Shorts player API.
-//   2. Response: cuts Shorts out of the app's screens before the app sees them.
+//   2. Response: cuts Shorts and sponsored posts out of the app's screens before the
+//      app sees them. Ads that play inside videos are not touched.
 //
 // The app's responses are protobuf: numbered fields nested in each other. SCHEMA
 // lists only the fields that lead to a list which can hold Shorts. All other bytes
@@ -11,8 +12,8 @@
 // a YouTube change can let a Short through but should not break normal videos.
 
 // How a parent treats a child field:
-//   item   entry of a list: removed if it is a Short
-//   many   repeated section: removed if everything in it was Shorts
+//   item   entry of a list: removed if it is a Short or an ad
+//   many   repeated section: removed if everything in it was removed
 //   up     single child: if it ended up empty, so did the parent
 //   into   single child: always kept
 //   tab    channel page tab: removed if it is the Shorts tab
@@ -68,6 +69,8 @@ const SHORTS_MARKERS = [
   ascii("shorts_shelf"),
   [0x8a, 0x9f, 0xc8, 0x94, 0x04], // tag of field 139608561, "open the Shorts player"
 ];
+// Ad cards report views and clicks to youtube.com/pagead/. Normal videos don't.
+const ITEM_MARKERS = [...SHORTS_MARKERS, ascii("/pagead/")];
 const PIVOT_MARKERS = [ascii("FEshorts")];
 // Start of base64 for the page parameter "shorts"; the same in every language.
 const TAB_MARKERS = [ascii("EgZzaG9ydH")];
@@ -165,7 +168,7 @@ function clean(bytes, type) {
     }
     const [child, mode] = rule;
     if (
-      (mode === "item" && contains(f.data, SHORTS_MARKERS)) ||
+      (mode === "item" && contains(f.data, ITEM_MARKERS)) ||
       (mode === "pivot" && contains(f.data, PIVOT_MARKERS)) ||
       (mode === "tab" && isShortsTab(f.data))
     ) {
