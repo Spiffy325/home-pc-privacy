@@ -6,6 +6,7 @@ phone inside [Shadowrocket](https://apps.apple.com/app/shadowrocket/id932747118)
 
 - Removes the Shorts tab, Shorts in feeds, search and under videos, and the Shorts tab on channels
 - Removes the instruction that makes the app reopen straight into Shorts
+- Blocks ads and trackers in other apps through [AdGuard DNS](https://adguard-dns.io), much like Pi-hole (not ads inside YouTube or Instagram)
 - Refuses calls to the Shorts player, so a Short from a link or notification should fail to load
 
 ## Set up
