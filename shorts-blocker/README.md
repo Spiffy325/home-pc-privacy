@@ -5,9 +5,10 @@ phone inside [Shadowrocket](https://apps.apple.com/app/shadowrocket/id932747118)
 (paid app), which filters YouTube's responses before the app sees them.
 
 - Removes the Shorts tab, Shorts in feeds, search and under videos, and the Shorts tab on channels
-- Removes sponsored posts from the feed, search and suggestions (not ads that play inside videos)
+- Removes sponsored posts from the feed, search and suggestions
+- Removes ads that play before and during videos. YouTube works against this, so it is the part most likely to break
 - Removes the instruction that makes the app reopen straight into Shorts
-- Blocks ads and trackers in other apps through [AdGuard DNS](https://adguard-dns.io), much like Pi-hole (not ads inside YouTube or Instagram)
+- Blocks ads and trackers in other apps through [AdGuard DNS](https://adguard-dns.io), much like Pi-hole (not ads inside Instagram)
 - Refuses calls to the Shorts player, so a Short from a link or notification should fail to load
 
 ## Set up
