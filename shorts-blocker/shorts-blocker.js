@@ -1,10 +1,10 @@
-// Removes Shorts and sponsored posts from the official YouTube iPhone app. Nothing else.
+// Removes Shorts, sponsored posts and video ads from the official YouTube iPhone app. Nothing else.
 //
 // Runs inside Shadowrocket, on the phone. It makes no network requests, stores
 // nothing and logs nothing. It does two jobs:
-//   1. Request:  refuses every call to YouTube's Shorts player API.
-//   2. Response: cuts Shorts and sponsored posts out of the app's screens before the
-//      app sees them. Ads that play inside videos are not touched.
+//   1. Request:  refuses every call to YouTube's Shorts player API, and answers requests
+//      for a mid-video ad with "no ads".
+//   2. Response: cuts Shorts, sponsored posts and video ads out before the app sees them.
 //
 // The app's responses are protobuf: numbered fields nested in each other. SCHEMA
 // lists only the fields that lead to a list which can hold Shorts. All other bytes
@@ -16,6 +16,7 @@
 //   many   repeated section: removed if everything in it was removed
 //   up     single child: if it ended up empty, so did the parent
 //   into   single child: always kept
+//   drop   always removed
 //   tab    channel page tab: removed if it is the Shorts tab
 //   pivot  bottom bar button or startup action: removed if it opens Shorts
 const SCHEMA = {
@@ -31,8 +32,10 @@ const SCHEMA = {
     14: ["PlayerOverlays", "into"],
     25: ["Panel", "into"],
   },
+  player: { 7: [null, "drop"], 68: [null, "drop"] }, // adPlacements, adSlots
   get_watch: { 1: ["WatchPart", "into"] },
-  WatchPart: { 3: ["next", "into"] },
+  WatchPart: { 2: ["player", "into"], 3: ["next", "into"] },
+  config: {},
 
   NextContent: { 51779735: ["NextResult", "into"] },
   NextResult: { 1: ["Content", "into"] },
@@ -168,6 +171,7 @@ function clean(bytes, type) {
     }
     const [child, mode] = rule;
     if (
+      mode === "drop" ||
       (mode === "item" && contains(f.data, ITEM_MARKERS)) ||
       (mode === "pivot" && contains(f.data, PIVOT_MARKERS)) ||
       (mode === "tab" && isShortsTab(f.data))
@@ -198,10 +202,44 @@ function clean(bytes, type) {
   return { bytes: changed ? concat(out) : bytes, empty };
 }
 
+// YouTube can also fetch a video together with its ads in one encrypted "initplayback"
+// download. Links to videos carry the settings for that. Renaming the settings field to an
+// unused number of the same size makes the app ignore it and load the video the normal way,
+// through the player response cleaned above.
+const UNUSED_FIELD = 536870911;
+const PRELOAD_FIELDS = [
+  [79857908, 146179543], // in video links: field, and the field directly inside it
+  [146311580, null], // general settings, in the config response
+];
+
+function disablePreload(bytes, route) {
+  let out = bytes;
+  const replacement = encodeVarint(UNUSED_FIELD * 8 + 2);
+  for (const [field, inner] of PRELOAD_FIELDS) {
+    if (!inner && route !== "config") continue;
+    const tag = encodeVarint(field * 8 + 2);
+    const innerTag = inner ? encodeVarint(inner * 8 + 2) : [];
+    for (let i = bytes.indexOf(tag[0]); i >= 0; i = bytes.indexOf(tag[0], i + 1)) {
+      if (!tag.every((c, k) => bytes[i + k] === c)) continue;
+      let p = i + tag.length;
+      while (bytes[p] > 127) p++; // skip the length
+      p++;
+      if (!innerTag.every((c, k) => bytes[p + k] === c)) continue;
+      if (out === bytes) out = bytes.slice();
+      out.set(replacement, i);
+    }
+  }
+  return out;
+}
+
+const AD_BREAK = /\/youtubei\/v1\/player\/ad_break(?:\?|$)/;
 const BLOCKED = /^https:\/\/[^/]+\/(?:youtubei\/v1\/reel\/|shorts(?:[/?]|$))/;
 
 function handle(request, response) {
   if (!response) {
+    if (AD_BREAK.test(request.url)) {
+      return { response: { status: 200, headers: { "Content-Type": "application/x-protobuf" }, body: new Uint8Array() } };
+    }
     return BLOCKED.test(request.url)
       ? { response: { status: 403, headers: { "Content-Type": "text/plain" }, body: "Shorts blocked" } }
       : {};
@@ -209,14 +247,14 @@ function handle(request, response) {
   try {
     const route = request.url.split("?")[0].split("/youtubei/v1/")[1];
     let body = response.body;
-    if (!/^(?:guide|browse|search|next|get_watch)$/.test(route) || !body) return {};
+    if (!/^(?:guide|browse|search|next|get_watch|player|config)$/.test(route) || !body) return {};
     // Depending on the script engine, binary data arrives as a view, a buffer or a string.
     if (typeof body === "string") body = Uint8Array.from(body, (c) => c.charCodeAt(0));
     else if (ArrayBuffer.isView(body)) body = new Uint8Array(body.buffer, body.byteOffset, body.byteLength);
     else body = new Uint8Array(body);
     if (body[0] === 0x7b) return {}; // "{" means JSON (an error, or the website), not protobuf
-    const result = clean(body, route);
-    return result.bytes === body ? {} : { body: result.bytes };
+    const result = disablePreload(clean(body, route).bytes, route);
+    return result === body ? {} : { body: result };
   } catch (e) {
     return {};
   }
