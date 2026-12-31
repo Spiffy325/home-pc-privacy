@@ -5,6 +5,7 @@ phone inside [Shadowrocket](https://apps.apple.com/app/shadowrocket/id932747118)
 (paid app), which filters YouTube's responses before the app sees them.
 
 - Removes the Shorts tab, Shorts in feeds, search and under videos, and the Shorts tab on channels
+- Removes sponsored posts from the feed, search and suggestions (not ads that play inside videos)
 - Removes the instruction that makes the app reopen straight into Shorts
 - Blocks ads and trackers in other apps through [AdGuard DNS](https://adguard-dns.io), much like Pi-hole (not ads inside YouTube or Instagram)
 - Refuses calls to the Shorts player, so a Short from a link or notification should fail to load
@@ -24,6 +25,16 @@ phone inside [Shadowrocket](https://apps.apple.com/app/shadowrocket/id932747118)
 7. Force-quit YouTube and open it again.
 
 Generate the certificate on your own phone and never share or import one: whoever holds it could read your traffic.
+
+## Use it together with NordVPN
+
+iOS runs one VPN at a time, so Shadowrocket connects to Nord itself.
+
+1. In Nord Account (nordaccount.com), open **NordVPN** > manual setup and get a WireGuard config. It holds your private key: never share it.
+2. In the config text, set the `DNS` line to `DNS = 94.140.14.14, 94.140.15.15`. Lookups then go through Nord to AdGuard, so ads stay blocked.
+3. Copy the text and open Shadowrocket, which offers to add it. Select it on the Home tab.
+4. In `shorts-blocker.conf`, change `FINAL,DIRECT` to `FINAL,PROXY`.
+5. Turn off Auto-connect in the NordVPN app, then reconnect Shadowrocket.
 
 ## Limits
 
