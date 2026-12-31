@@ -2,8 +2,8 @@
 //
 // Runs inside Shadowrocket, on the phone. It makes no network requests, stores
 // nothing and logs nothing. It does two jobs:
-//   1. Request:  refuses every call to YouTube's Shorts player API, and answers requests
-//      for a mid-video ad with "no ads".
+//   1. Request:  refuses every call to YouTube's Shorts player API, and gives
+//      an empty reply to requests for mid-video ads and to the encrypted video preload.
 //   2. Response: cuts Shorts, sponsored posts and video ads out before the app sees them.
 //
 // The app's responses are protobuf: numbered fields nested in each other. SCHEMA
@@ -232,13 +232,15 @@ function disablePreload(bytes, route) {
   return out;
 }
 
-const AD_BREAK = /\/youtubei\/v1\/player\/ad_break(?:\?|$)/;
+// The app also keeps its own copy of the preload settings, so the download itself gets an
+// empty reply too. The app then falls back to the normal player request.
+const EMPTY_REPLY = /^https?:\/\/[^/]+\/(?:youtubei\/v1\/player\/ad_break|initplayback)(?:\?|$)/;
 const BLOCKED = /^https:\/\/[^/]+\/(?:youtubei\/v1\/reel\/|shorts(?:[/?]|$))/;
 
 function handle(request, response) {
   if (!response) {
-    if (AD_BREAK.test(request.url)) {
-      return { response: { status: 200, headers: { "Content-Type": "application/x-protobuf" }, body: new Uint8Array() } };
+    if (EMPTY_REPLY.test(request.url) && request.method !== "GET") {
+      return { response: { status: 200, headers: { "Content-Type": "text/plain" }, body: new Uint8Array() } };
     }
     return BLOCKED.test(request.url)
       ? { response: { status: 403, headers: { "Content-Type": "text/plain" }, body: "Shorts blocked" } }
