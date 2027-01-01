@@ -1,7 +1,8 @@
 // Removes Shorts, sponsored posts and video ads from the official YouTube iPhone app. Nothing else.
 //
-// Runs inside Shadowrocket, on the phone. It makes no network requests, stores
-// nothing and logs nothing. It does two jobs:
+// Runs inside Shadowrocket, on the phone. It makes no network requests. It saves only
+// counts for the status page (open m.youtube.com/shorts/status in Safari), never titles,
+// links or account details. It does two jobs:
 //   1. Request:  refuses every call to YouTube's Shorts player API, and gives
 //      an empty reply to requests for mid-video ads and to the encrypted video preload.
 //   2. Response: cuts Shorts, sponsored posts and video ads out before the app sees them.
@@ -17,6 +18,7 @@
 //   up     single child: if it ended up empty, so did the parent
 //   into   single child: always kept
 //   drop   always removed
+//   promo  removed if it holds an ad or a Short
 //   tab    channel page tab: removed if it is the Shorts tab
 //   pivot  bottom bar button or startup action: removed if it opens Shorts
 const SCHEMA = {
@@ -57,7 +59,7 @@ const SCHEMA = {
   TabletTabs: { 3: ["Tab", "tab"] },
   Tab: { 58174010: ["TabBody", "into"] },
   TabBody: { 4: ["Content", "into"] },
-  Sections: { 1: ["Section", "many"] },
+  Sections: { 1: ["Section", "many"], 32: [null, "promo"] },
   Section: { 50195462: ["List", "up"], 51845067: ["Shelf", "up"] },
   Shelf: { 5: ["ShelfContent", "up"] },
   ShelfContent: { 51431404: ["List", "up"], 57988071: ["List", "up"] }, // horizontal, vertical
@@ -73,10 +75,17 @@ const SHORTS_MARKERS = [
   [0x8a, 0x9f, 0xc8, 0x94, 0x04], // tag of field 139608561, "open the Shorts player"
 ];
 // Ad cards report views and clicks to youtube.com/pagead/. Normal videos don't.
-const ITEM_MARKERS = [...SHORTS_MARKERS, ascii("/pagead/")];
+const ITEM_MARKERS = [...SHORTS_MARKERS, ascii("pagead")];
+// Signed-in feeds can also hold ads in their own kind of slot, or in these layouts.
+const CARD_FIELD = 153515154;
+const AD_SLOT_FIELD = 455507059;
+const LAYOUT_PATH = [CARD_FIELD, 172660663, 2, 183314536, 1];
+const AD_LAYOUTS =
+  /^(?:inline_injection_entrypoint_layout|video_display_button_group_layout|(?:full_width_)?(?:square|portrait)_image_layout|video_display_full_buttoned_layout)\.eml/;
 const PIVOT_MARKERS = [ascii("FEshorts")];
 // Start of base64 for the page parameter "shorts"; the same in every language.
 const TAB_MARKERS = [ascii("EgZzaG9ydH")];
+const TEMPLATES_FIELD = 777; // layout templates: they name every layout without showing any
 const TAB_PARAMS_PATH = [58174010, 1, 48687626, 3];
 
 function contains(bytes, markers) {
@@ -145,14 +154,29 @@ function concat(chunks) {
   return out;
 }
 
-function isShortsTab(tab) {
-  let node = tab;
-  for (const no of TAB_PARAMS_PATH) {
+function at(node, path) {
+  for (const no of path) {
     const f = fields(node).find((x) => x.no === no && x.data);
-    if (!f) return false;
+    if (!f) return null;
     node = f.data;
   }
-  return contains(node, TAB_MARKERS);
+  return node;
+}
+
+function isShortsTab(tab) {
+  const params = at(tab, TAB_PARAMS_PATH);
+  return !!params && contains(params, TAB_MARKERS);
+}
+
+function isUnwantedCard(card) {
+  if (contains(card, ITEM_MARKERS)) return true;
+  try {
+    if (fields(card).some((f) => f.no === AD_SLOT_FIELD)) return true;
+    const layout = at(card, LAYOUT_PATH);
+    return !!layout && AD_LAYOUTS.test(String.fromCharCode(...layout.subarray(0, 80)));
+  } catch (e) {
+    return false; // an unfamiliar card is kept
+  }
 }
 
 // Returns { bytes, empty }. `bytes` is the same object if nothing changed.
@@ -172,7 +196,8 @@ function clean(bytes, type) {
     const [child, mode] = rule;
     if (
       mode === "drop" ||
-      (mode === "item" && contains(f.data, ITEM_MARKERS)) ||
+      (mode === "item" && isUnwantedCard(f.data)) ||
+      (mode === "promo" && contains(f.data, ITEM_MARKERS)) ||
       (mode === "pivot" && contains(f.data, PIVOT_MARKERS)) ||
       (mode === "tab" && isShortsTab(f.data))
     ) {
@@ -185,7 +210,15 @@ function clean(bytes, type) {
       out.push(f.raw);
       continue;
     }
-    const result = clean(f.data, child);
+    let result;
+    try {
+      result = clean(f.data, child);
+    } catch (e) {
+      // An unfamiliar part is kept as it is, without giving up on the rest of the page.
+      out.push(f.raw);
+      kept++;
+      continue;
+    }
     if (result.empty && mode === "many") {
       changed = true;
       continue;
@@ -200,6 +233,76 @@ function clean(bytes, type) {
   }
   if (removed && !kept) empty = true;
   return { bytes: changed ? concat(out) : bytes, empty };
+}
+
+// Second pass, for cards in places SCHEMA doesn't list: follows the markers down and removes
+// the field that directly wraps the card.
+function sweep(bytes, depth) {
+  if (depth > 16 || !contains(bytes, ITEM_MARKERS)) return bytes;
+  const out = [];
+  let changed = false;
+  for (const f of fields(bytes)) {
+    if (!f.data || f.no === TEMPLATES_FIELD || !contains(f.data, ITEM_MARKERS)) {
+      out.push(f.raw);
+      continue;
+    }
+    let result = f.data;
+    try {
+      const wraps = fields(f.data).some(
+        (x) => (x.no === CARD_FIELD || x.no === AD_SLOT_FIELD) && x.data && contains(x.data, ITEM_MARKERS),
+      );
+      if (wraps) {
+        changed = true;
+        continue;
+      }
+      result = sweep(f.data, depth + 1);
+    } catch (e) {
+      // Not a nested message, just text or binary data.
+    }
+    if (result === f.data) {
+      out.push(f.raw);
+    } else {
+      changed = true;
+      out.push(encodeVarint(f.no * 8 + 2), encodeVarint(result.length), result);
+    }
+  }
+  return changed ? concat(out) : bytes;
+}
+
+// Field numbers leading to the first marker that is still there, or "".
+function leftover(bytes, path = []) {
+  if (path.length > 13) return path.join(">");
+  let inside;
+  try {
+    inside = fields(bytes).filter((f) => f.data && contains(f.data, ITEM_MARKERS));
+  } catch (e) {
+    return path.join(">"); // text
+  }
+  if (!inside.length) return path.join(">");
+  for (const f of inside) {
+    const found = f.no === TEMPLATES_FIELD ? "" : leftover(f.data, [...path, f.no]);
+    if (found) return found;
+  }
+  return "";
+}
+
+// ---- Status page -------------------------------------------------------------------
+
+const VERSION = "6";
+const ROUTES = ["guide", "browse", "search", "next", "get_watch", "player", "config", "initplayback", "ad_break"];
+const store = typeof $persistentStore === "undefined" ? null : $persistentStore;
+
+function note(route, text) {
+  try {
+    if (store) store.write(`${new Date().toTimeString().slice(0, 8)} ${text}`, `noshorts_${route}`);
+  } catch (e) {
+    // The status page is optional.
+  }
+}
+
+function statusPage() {
+  const lines = ROUTES.map((route) => `${route}: ${(store && store.read(`noshorts_${route}`)) || "not seen"}`);
+  return `Shorts blocked\n\nVersion ${VERSION}\n\n${lines.join("\n")}\n`;
 }
 
 // YouTube can also fetch a video together with its ads in one encrypted "initplayback"
@@ -240,24 +343,34 @@ const BLOCKED = /^https:\/\/[^/]+\/(?:youtubei\/v1\/reel\/|shorts(?:[/?]|$))/;
 function handle(request, response) {
   if (!response) {
     if (EMPTY_REPLY.test(request.url) && request.method !== "GET") {
+      note(/ad_break/.test(request.url) ? "ad_break" : "initplayback", "answered with an empty reply");
       return { response: { status: 200, headers: { "Content-Type": "text/plain" }, body: new Uint8Array() } };
     }
     return BLOCKED.test(request.url)
-      ? { response: { status: 403, headers: { "Content-Type": "text/plain" }, body: "Shorts blocked" } }
+      ? { response: { status: 403, headers: { "Content-Type": "text/plain" }, body: statusPage() } }
       : {};
   }
+  const route = request.url.split("?")[0].split("/youtubei/v1/")[1];
+  if (!ROUTES.includes(route)) return {};
   try {
-    const route = request.url.split("?")[0].split("/youtubei/v1/")[1];
     let body = response.body;
-    if (!/^(?:guide|browse|search|next|get_watch|player|config)$/.test(route) || !body) return {};
+    if (!body) {
+      note(route, "NO DATA reached the script");
+      return {};
+    }
     // Depending on the script engine, binary data arrives as a view, a buffer or a string.
     if (typeof body === "string") body = Uint8Array.from(body, (c) => c.charCodeAt(0));
     else if (ArrayBuffer.isView(body)) body = new Uint8Array(body.buffer, body.byteOffset, body.byteLength);
     else body = new Uint8Array(body);
     if (body[0] === 0x7b) return {}; // "{" means JSON (an error, or the website), not protobuf
-    const result = disablePreload(clean(body, route).bytes, route);
+    let result = clean(body, route).bytes;
+    if (route !== "guide" && route !== "config" && route !== "player") result = sweep(result, 0);
+    const left = leftover(result);
+    note(route, `${body.length} bytes, removed ${body.length - result.length}${left ? `, STILL THERE at ${left}` : ""}`);
+    result = disablePreload(result, route);
     return result === body ? {} : { body: result };
   } catch (e) {
+    note(route, `ERROR ${e.message}`);
     return {};
   }
 }
