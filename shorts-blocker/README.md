@@ -37,6 +37,10 @@ iOS runs one VPN at a time, so Shadowrocket connects to Nord itself.
 4. In `shorts-blocker.conf`, change `FINAL,DIRECT` to `FINAL,PROXY`.
 5. Turn off Auto-connect in the NordVPN app, then reconnect Shadowrocket.
 
+## If something gets through
+
+Open `https://m.youtube.com/shorts/status` in Safari. It shows the script version and what it last did to each kind of YouTube response. It holds counts and field numbers only, no titles or account details.
+
 ## Limits
 
 - It only works while Shadowrocket is connected, and iOS runs one VPN at a time.
